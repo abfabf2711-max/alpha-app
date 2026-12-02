@@ -902,6 +902,23 @@ async function applyFixes() {
   toast(added ? `${added} fixe(s) ajouté(s) à ${monthLabel(m)}${skipped ? ` · ${skipped} déjà présent(s)` : ''}.` : `Tous les fixes sont déjà appliqués pour ${monthLabel(m)}.`);
 }
 
+// Changing one transaction's category also changes the other transactions of the same month
+// from the same merchant (for "Ordre permanent"-type labels: same label AND same amount).
+async function recategorize(id, category) {
+  const tx = state.transactions.find((x) => x.id === id);
+  if (!tx) return;
+  const k = learnKey(tx.description, tx.type, tx.amount);
+  const hasWords = !!k.split('|')[1];
+  const same = hasWords && tx.source !== 'recurring'
+    ? state.transactions.filter((x) => x.month === tx.month && x.source !== 'recurring' && x.category !== category && learnKey(x.description, x.type, x.amount) === k)
+    : [];
+  if (!same.some((x) => x.id === id)) same.push(tx);
+  const batch = writeBatch(db);
+  same.forEach((x) => batch.update(doc(db, 'transactions', x.id), { category }));
+  await batch.commit();
+  toast(same.length > 1 ? `${same.length} opérations « ${tx.description} » classées dans ${category}.` : `Classé dans ${category}.`);
+}
+
 // ---------------------------------------------------------------------
 // Manual transaction
 // ---------------------------------------------------------------------
@@ -1135,6 +1152,24 @@ function saveMapping(f) {
   }));
 }
 
+// --- Account recognition: the account number / IBAN printed above the column titles ---
+function detectAccountId(rows, headerIndex) {
+  const text = rows.slice(0, Math.min(headerIndex, 25)).map((r) => r.join(' ')).join('\n');
+  if (!text.trim()) return null;
+  const iban = text.match(/\b(CH|LI)\d{2}(?:\s?[0-9A-Z]){17}\b/i);
+  if (iban) return iban[0].replace(/\s/g, '').toUpperCase();
+  const num = text.match(/(?:n\W{0,2}\s*(?:de\s*)?compte|num[ée]ro\s+de\s+compte|compte\s+n\W{0,2}|kontonummer|konto-?nr\.?|account\s+(?:no\.?|number))\s*:?\s*([A-Z0-9][A-Z0-9 .\-\/]{3,}[A-Z0-9])/i);
+  return num ? num[1].trim() : null;
+}
+const accountIdKey = (id) => String(id).replace(/[^0-9A-Z]/gi, '').toUpperCase();
+function loadAccountIds() { try { return JSON.parse(localStorage.getItem('alpha_account_ids') || '{}'); } catch { return {}; } }
+function rememberAccountId(f) {
+  if (!f.accountId) return;
+  const map = loadAccountIds();
+  map[accountIdKey(f.accountId)] = f.account;
+  localStorage.setItem('alpha_account_ids', JSON.stringify(map));
+}
+
 async function handleFiles(fileList) {
   const files = Array.from(fileList || []);
   for (const file of files) {
@@ -1145,8 +1180,13 @@ async function handleFiles(fileList) {
       const rows = parseCSV(text, delimiter);
       if (!rows.length) { toast(`« ${file.name} » semble vide.`); continue; }
       const used = state.importFiles.map((f) => f.account);
-      const account = ACCOUNTS.find((a) => !used.includes(a)) || ACCOUNTS[0];
-      const f = { id: `f${++fileSeq}`, name: file.name, account, delimiter, rows, headerIndex: detectHeaderIndex(rows), mapping: null, mappingSource: 'auto' };
+      const headerIndex = detectHeaderIndex(rows);
+      const accountId = detectAccountId(rows, headerIndex);
+      // Remembered on this device, or learned from earlier imports (shared via Firestore across phones/computers)
+      const idKey = accountId ? accountIdKey(accountId) : null;
+      const known = idKey ? (loadAccountIds()[idKey] || state.transactions.find((t) => t.sourceAccountId === idKey)?.account || null) : null;
+      const account = known || ACCOUNTS.find((a) => !used.includes(a)) || ACCOUNTS[0];
+      const f = { id: `f${++fileSeq}`, name: file.name, account, accountId, accountRecognized: !!known, delimiter, rows, headerIndex, mapping: null, mappingSource: 'auto' };
       applyMapping(f);
       state.importFiles.push(f);
     } catch (e) {
@@ -1164,6 +1204,8 @@ function onImportFieldChange(el) {
   const field = el.dataset.field;
   if (field === 'account') {
     f.account = el.value;
+    f.accountRecognized = false;
+    rememberAccountId(f);
     if (loadSavedMapping(f.account)) applyMapping(f);
   } else if (field === 'headerIndex') {
     f.headerIndex = Math.min(Math.max((parseInt(el.value, 10) || 1) - 1, 0), f.rows.length - 1);
@@ -1202,7 +1244,8 @@ function renderImportFiles() {
         <button class="ml-auto text-sm text-slate-400 hover:text-slate-700" data-action="import-remove" data-file="${f.id}">Retirer</button>
       </div>
       <div class="grid grid-cols-2 lg:grid-cols-4 gap-3">
-        <div><label class="label">Compte source</label><select class="input" data-field="account">${ACCOUNTS.map((a) => `<option ${a === f.account ? 'selected' : ''}>${esc(a)}</option>`).join('')}</select></div>
+        <div><label class="label">Compte source</label><select class="input ${f.accountRecognized ? 'border-sage-300 bg-sage-50' : ''}" data-field="account">${ACCOUNTS.map((a) => `<option ${a === f.account ? 'selected' : ''}>${esc(a)}</option>`).join('')}</select>
+          ${f.accountId ? `<p class="text-[11px] mt-1 ${f.accountRecognized ? 'text-sage-700' : 'text-slate-400'}">${f.accountRecognized ? `Reconnu automatiquement (n° ${esc(f.accountId)}) ✓` : `N° ${esc(f.accountId)} — sera reconnu la prochaine fois`}</p>` : ''}</div>
         <div><label class="label">Ligne des titres <span class="text-slate-400">(lignes vides ignorées)</span></label><input class="input" type="number" min="1" max="${f.rows.length}" value="${f.headerIndex + 1}" data-field="headerIndex"></div>
         <div><label class="label">Colonne Date</label><select class="input" data-field="date">${opts(m.date)}</select>${sampleOf(m.date)}</div>
         <div><label class="label">Colonne Libellé</label><select class="input" data-field="desc">${opts(m.desc)}</select>${sampleOf(m.desc)}</div>
@@ -1363,7 +1406,9 @@ async function saveImport() {
     for (let i = 0; i < sel.length; i += 400) {
       const batch = writeBatch(db);
       sel.slice(i, i + 400).forEach((r) => {
+        const srcFile = state.importFiles.find((f) => f.id === r.fileId);
         batch.set(doc(collection(db, 'transactions')), {
+          sourceAccountId: srcFile?.accountId ? accountIdKey(srcFile.accountId) : null,
           month: r.month, date: r.date, description: r.description, rawDescription: r.rawDescription, amount: r.amount, type: r.type,
           account: r.account, category: state.previewCats[r.key] || r.category, source: 'csv',
           dupKey: r.dupKey, importId, importLabel: r.fileName, importedAt, createdAt: serverTimestamp(),
@@ -1371,7 +1416,7 @@ async function saveImport() {
       });
       await batch.commit();
     }
-    state.importFiles.forEach(saveMapping);
+    state.importFiles.forEach((f) => { saveMapping(f); rememberAccountId(f); });
     state.importFiles = []; state.previewChecks = {}; state.previewCats = {};
     renderImport();
     toast(`${sel.length} transaction(s) enregistrée(s). Belle séance !`);
@@ -1702,9 +1747,22 @@ document.addEventListener('change', async (e) => {
     if (t.id === 'csv-input') { await handleFiles(t.files); t.value = ''; return; }
     if (t.dataset.field && t.closest('[data-file]')) { onImportFieldChange(t); return; }
     switch (t.dataset.action) {
-      case 'tx-cat': await updateDoc(doc(db, 'transactions', t.dataset.id), { category: t.value }); return;
+      case 'tx-cat': await recategorize(t.dataset.id, t.value); return;
       case 'pv-check': state.previewChecks[t.dataset.key] = t.checked; updatePreviewCounter(); return;
-      case 'pv-cat': state.previewCats[t.dataset.key] = t.value; return;
+      case 'pv-cat': {
+        // Same merchant in the preview → same category
+        const row = state.previewCache.rows.find((r) => r.key === t.dataset.key);
+        const k = row ? learnKey(row.description, row.type, row.amount) : null;
+        const hasWords = k && k.split('|')[1];
+        const same = hasWords ? state.previewCache.rows.filter((r) => learnKey(r.description, r.type, r.amount) === k) : [row].filter(Boolean);
+        same.forEach((r) => {
+          state.previewCats[r.key] = t.value; r.category = t.value;
+          const sel = document.querySelector(`[data-action="pv-cat"][data-key="${r.key}"]`);
+          if (sel) sel.value = t.value;
+        });
+        if (same.length > 1) toast(`${same.length} lignes « ${row.description} » → ${t.value}`);
+        return;
+      }
       case 'import-only-month': state.importOnlyMonth = t.checked; state.previewChecks = {}; renderImportPreview(); return;
       case 'habit-check': await toggleHabit(t.dataset.id, t.dataset.date, t.checked); return;
     }
