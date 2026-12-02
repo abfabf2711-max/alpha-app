@@ -27,6 +27,7 @@
        }
      }
 
+  (Collections utilisées : transactions, recurring_templates, calendar_events, habits, assets)
   4. Coller vos identifiants dans `firebaseConfig` au début du script ci-dessous.
 -->
 <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -125,6 +126,7 @@
       </div>
       <nav class="hidden md:flex gap-1 ml-6">
         <button class="tab-btn" data-action="tab" data-tab="bilan">Bilan Mensuel</button>
+        <button class="tab-btn" data-action="tab" data-tab="patrimoine">Patrimoine</button>
         <button class="tab-btn" data-action="tab" data-tab="calendrier">Calendrier</button>
         <button class="tab-btn" data-action="tab" data-tab="habitudes">Habitudes</button>
       </nav>
@@ -281,6 +283,42 @@
       </div>
     </section>
 
+    <!-- ================= PATRIMOINE ================= -->
+    <section id="tab-patrimoine" class="tab-panel hidden">
+      <div class="flex flex-col sm:flex-row sm:items-end justify-between gap-4 mb-6">
+        <div>
+          <p class="text-sm text-slate-500">Patrimoine</p>
+          <h1 class="text-2xl font-semibold text-slate-800 mt-1">Vue d'ensemble</h1>
+        </div>
+        <div class="flex items-center gap-2">
+          <button class="btn-ghost" data-action="pat-new">+ Ajouter un compte</button>
+          <button class="btn-primary" data-action="pat-update-all">Mise à jour trimestrielle</button>
+        </div>
+      </div>
+      <div id="pat-reminder"></div>
+      <div id="pat-cards" class="grid grid-cols-2 lg:grid-cols-4 gap-3 mb-6"></div>
+      <div class="grid lg:grid-cols-5 gap-6 mb-6">
+        <div class="card lg:col-span-3">
+          <div class="flex items-baseline justify-between mb-4">
+            <h2 class="section-title">Évolution</h2>
+            <div id="pat-legend" class="flex flex-wrap items-center gap-3 text-xs text-slate-500"></div>
+          </div>
+          <div id="pat-chart"></div>
+        </div>
+        <div class="card lg:col-span-2">
+          <h2 class="section-title mb-4">Répartition</h2>
+          <div id="pat-split"></div>
+        </div>
+      </div>
+      <div class="card">
+        <div class="flex items-baseline justify-between mb-2">
+          <h2 class="section-title">Comptes</h2>
+          <span class="text-xs text-slate-400">Une valeur par trimestre suffit.</span>
+        </div>
+        <div id="pat-list"></div>
+      </div>
+    </section>
+
     <!-- ================= CALENDRIER ================= -->
     <section id="tab-calendrier" class="tab-panel hidden">
       <div class="flex flex-col sm:flex-row sm:items-end justify-between gap-4 mb-6">
@@ -353,10 +391,14 @@
 
   <!-- Navigation mobile -->
   <nav class="md:hidden fixed bottom-0 inset-x-0 z-30 bg-white/95 backdrop-blur border-t border-stone-200 pb-safe">
-    <div class="grid grid-cols-3">
+    <div class="grid grid-cols-4">
       <button class="mobile-tab flex flex-col items-center gap-1 pt-2.5 text-[11px] text-slate-400" data-action="tab" data-tab="bilan">
         <svg class="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg>
-        Bilan Mensuel
+        Bilan
+      </button>
+      <button class="mobile-tab flex flex-col items-center gap-1 pt-2.5 text-[11px] text-slate-400" data-action="tab" data-tab="patrimoine">
+        <svg class="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 21h18"/><path d="M5 21V10l7-5 7 5v11"/><path d="M9 21v-6h6v6"/></svg>
+        Patrimoine
       </button>
       <button class="mobile-tab flex flex-col items-center gap-1 pt-2.5 text-[11px] text-slate-400" data-action="tab" data-tab="calendrier">
         <svg class="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="18" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>
@@ -498,6 +540,7 @@ const state = {
   templates: [],
   events: [],
   habits: [],
+  assets: [],
   learned: new Map(),
   calMonth: monthKey(today),
   weekStart: mondayOf(today),
@@ -551,6 +594,10 @@ function startListeners() {
       state.habits = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
       renderHabits();
     }, onErr),
+    onSnapshot(collection(db, 'assets'), (snap) => {
+      state.assets = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+      renderPatrimoine();
+    }, onErr),
   ];
 }
 function stopListeners() { unsubs.forEach((u) => u()); unsubs = []; }
@@ -567,10 +614,11 @@ if (configMissing) {
       setMonth(state.month);
       renderCalendar();
       renderHabits();
+      renderPatrimoine();
       startListeners();
     } else {
       stopListeners();
-      state.transactions = []; state.templates = []; state.events = []; state.habits = [];
+      state.transactions = []; state.templates = []; state.events = []; state.habits = []; state.assets = [];
       showScreen('login');
     }
   });
@@ -1613,6 +1661,246 @@ async function toggleHabit(id, date, checked) {
 }
 
 // =====================================================================
+//  PATRIMOINE (quarterly balance snapshots, no transaction tracking)
+// =====================================================================
+const PAT_OWNERS = { moi: 'Moi', femme: 'Femme', commun: 'Commun', enfant: 'Enfant' };
+const PAT_OWNER_STYLE = { moi: 'bg-sky-50 text-sky-700', femme: 'bg-violet-50 text-violet-700', commun: 'bg-sage-50 text-sage-700', enfant: 'bg-amber-50 text-amber-700' };
+const PAT_OWNER_BAR = { moi: 'bg-sky-300', femme: 'bg-violet-300', commun: 'bg-sage-400', enfant: 'bg-amber-300' };
+const BUCKETS = {
+  reserve: { label: 'Réserve de sécurité', hint: 'disponible rapidement', bar: 'bg-sky-300' },
+  projets: { label: 'Projets (< 5 ans)', hint: 'vacances, voiture, logement…', bar: 'bg-amber-300' },
+  long:    { label: 'Long terme', hint: 'prévoyance et placements', bar: 'bg-sage-400' },
+};
+const BUCKET_ORDER = ['reserve', 'projets', 'long'];
+const KINDS = ['Compte épargne', 'Compte courant', 'Placements / bourse', '3e pilier (3a)', '2e pilier (LPP)', 'Compte enfant', 'Immobilier', 'Autre'];
+const KIND_BUCKET = { 'Compte épargne': 'reserve', 'Compte courant': 'reserve', 'Placements / bourse': 'long', '3e pilier (3a)': 'long', '2e pilier (LPP)': 'long', 'Compte enfant': 'long', 'Immobilier': 'long', 'Autre': 'projets' };
+const PAT_SEED = [
+  { name: 'Interactive Brokers', owner: 'moi', kind: 'Placements / bourse', bucket: 'long' },
+  { name: 'BCGE 1816 Trading', owner: 'femme', kind: 'Placements / bourse', bucket: 'long' },
+  { name: '3e pilier', owner: 'moi', kind: '3e pilier (3a)', bucket: 'long' },
+  { name: '3e pilier', owner: 'femme', kind: '3e pilier (3a)', bucket: 'long' },
+  { name: 'Caisse de pension (LPP)', owner: 'moi', kind: '2e pilier (LPP)', bucket: 'long' },
+  { name: 'Caisse de pension (LPP)', owner: 'femme', kind: '2e pilier (LPP)', bucket: 'long' },
+  { name: 'Finpension – notre fille', owner: 'enfant', kind: 'Compte enfant', bucket: 'long' },
+  { name: 'Réserve de sécurité', owner: 'commun', kind: 'Compte épargne', bucket: 'reserve' },
+];
+
+function assetValueAt(a, upTo = null) {
+  const dates = Object.keys(a.values || {}).filter((d) => !upTo || d <= upTo).sort();
+  if (!dates.length) return null;
+  const d = dates[dates.length - 1];
+  return { date: d, value: Number(a.values[d]) || 0 };
+}
+function assetPrevValue(a) {
+  const dates = Object.keys(a.values || {}).sort();
+  return dates.length >= 2 ? Number(a.values[dates[dates.length - 2]]) || 0 : null;
+}
+function longDate(s) { const d = parseYMD(s); return `${d.getDate()} ${MONTHS[d.getMonth()]} ${d.getFullYear()}`; }
+function sortedAssets() {
+  const ownerOrder = Object.keys(PAT_OWNERS);
+  return [...state.assets].sort((a, b) => BUCKET_ORDER.indexOf(a.bucket) - BUCKET_ORDER.indexOf(b.bucket) || ownerOrder.indexOf(a.owner) - ownerOrder.indexOf(b.owner) || (a.name || '').localeCompare(b.name || ''));
+}
+function patTotalsAt(upTo = null) {
+  const t = { total: 0, reserve: 0, projets: 0, long: 0 };
+  state.assets.forEach((a) => { const v = assetValueAt(a, upTo); if (v) { t.total += v.value; t[a.bucket || 'long'] += v.value; } });
+  return t;
+}
+
+function renderPatrimoine() {
+  const list = $('#pat-list');
+  if (!list) return;
+  const assets = sortedAssets();
+  $('#pat-legend').innerHTML = BUCKET_ORDER.map((b) => `<span class="flex items-center gap-1.5"><span class="w-2.5 h-2.5 rounded-sm ${BUCKETS[b].bar}"></span>${BUCKETS[b].label}</span>`).join('');
+
+  if (!assets.length) {
+    $('#pat-reminder').innerHTML = '';
+    $('#pat-cards').innerHTML = '';
+    $('#pat-chart').innerHTML = `<p class="text-sm text-slate-400 py-10 text-center">Le graphique apparaîtra après votre première mise à jour.</p>`;
+    $('#pat-split').innerHTML = `<p class="text-sm text-slate-400 py-6 text-center">—</p>`;
+    list.innerHTML = `<div class="py-6 text-center">
+      <p class="text-sm text-slate-500 max-w-md mx-auto">Listez vos comptes une seule fois (épargne, 3e pilier, caisse de pension, placements, compte de votre fille), puis mettez à jour les soldes une fois par trimestre. Aucune transaction à suivre.</p>
+      <div class="flex flex-wrap justify-center gap-2 mt-4">
+        <button class="btn-primary" data-action="pat-seed">Créer ma liste de départ</button>
+        <button class="btn-ghost" data-action="pat-new">Ajouter un compte</button>
+      </div>
+      <p class="text-[11px] text-slate-400 mt-3">La liste de départ crée 8 comptes sans montant ; vous pourrez les renommer ou les supprimer.</p>
+    </div>`;
+    return;
+  }
+
+  // Cards
+  const allDates = [...new Set(state.assets.flatMap((a) => Object.keys(a.values || {})))].sort();
+  const lastDate = allDates[allDates.length - 1] || null;
+  const now = patTotalsAt();
+  const prevDate = allDates.length >= 2 ? allDates[allDates.length - 2] : null;
+  const prev = prevDate ? patTotalsAt(prevDate) : null;
+  const diff = prev ? now.total - prev.total : null;
+  const pct = (v) => (now.total > 0 ? `${((v / now.total) * 100).toFixed(0)} % du total` : '');
+  $('#pat-cards').innerHTML = [
+    { label: 'Patrimoine total', value: fmtCHF(now.total), sub: diff == null ? (lastDate ? `au ${longDate(lastDate)}` : 'aucune valeur encore') : `${diff >= 0 ? '+' : '−'}${fmtCHF(Math.abs(diff))} depuis le ${shortDate(prevDate)}`, accent: 'bg-slate-500' },
+    ...BUCKET_ORDER.map((b) => ({ label: BUCKETS[b].label, value: fmtCHF(now[b]), sub: pct(now[b]) || BUCKETS[b].hint, accent: BUCKETS[b].bar })),
+  ].map((c) => `
+    <div class="card relative overflow-hidden">
+      <div class="absolute left-0 top-5 bottom-5 w-1 rounded-r ${c.accent}"></div>
+      <p class="text-xs text-slate-500">${c.label}</p>
+      <p class="text-lg sm:text-2xl font-semibold text-slate-800 mt-1 tabular-nums">${c.value}</p>
+      <p class="text-[11px] text-slate-400 mt-1">${esc(c.sub)}</p>
+    </div>`).join('');
+
+  // Gentle reminder
+  const missing = assets.filter((a) => !assetValueAt(a)).length;
+  const days = lastDate ? Math.floor((new Date() - parseYMD(lastDate)) / 86400000) : null;
+  let msg = '';
+  if (missing) msg = `${missing} compte(s) sans montant pour l'instant.`;
+  else if (days != null && days > 92) msg = `Dernière mise à jour il y a ${days} jours — cinq minutes suffisent.`;
+  $('#pat-reminder').innerHTML = msg ? `<div class="flex flex-wrap items-center gap-3 mb-6 rounded-2xl bg-sage-50 border border-sage-100 px-4 py-3 text-sm text-sage-800">
+      <span>${msg}</span><button class="ml-auto btn-secondary py-1.5" data-action="pat-update-all">Mettre à jour maintenant</button></div>` : '';
+
+  // Evolution (stacked by bucket, one bar per snapshot date)
+  const points = allDates.slice(-12).map((d) => ({ d, ...patTotalsAt(d) }));
+  const max = Math.max(1, ...points.map((p) => p.total));
+  $('#pat-chart').innerHTML = points.length ? `
+    <div class="flex items-end gap-2 h-48">
+      ${points.map((p) => `<div class="flex-1 h-full flex flex-col justify-end items-center" title="${esc(longDate(p.d))} — ${fmtCHF(p.total)}">
+        <div class="w-full max-w-[2.5rem] flex flex-col-reverse rounded-t-lg overflow-hidden" style="height:${Math.max((p.total / max) * 100, 1)}%">
+          ${BUCKET_ORDER.map((b) => `<div class="${BUCKETS[b].bar}" style="height:${p.total ? (p[b] / p.total) * 100 : 0}%"></div>`).join('')}
+        </div></div>`).join('')}
+    </div>
+    <div class="flex gap-2 mt-2">${points.map((p) => { const d = parseYMD(p.d); return `<div class="flex-1 text-center text-[10px] sm:text-xs text-slate-400">${MONTHS_SHORT[d.getMonth()].replace('.', '')} ${String(d.getFullYear()).slice(2)}</div>`; }).join('')}</div>
+    ${points.length < 2 ? '<p class="text-[11px] text-slate-400 mt-3">Chaque mise à jour trimestrielle ajoute une barre.</p>' : ''}`
+    : `<p class="text-sm text-slate-400 py-10 text-center">Le graphique apparaîtra après votre première mise à jour.</p>`;
+
+  // Split by owner and by kind
+  const group = (keyFn) => { const g = {}; state.assets.forEach((a) => { const v = assetValueAt(a); if (v) g[keyFn(a)] = (g[keyFn(a)] || 0) + v.value; }); return Object.entries(g).sort((a, b) => b[1] - a[1]); };
+  const bars = (rows, labelFn, barFn) => rows.map(([k, v]) => {
+    const p = now.total ? (v / now.total) * 100 : 0;
+    return `<div><div class="flex items-baseline justify-between text-sm mb-1"><span class="text-slate-700">${esc(labelFn(k))}</span><span class="tabular-nums text-slate-600">${fmtCHF(v)} <span class="text-xs text-slate-400 ml-1">${p.toFixed(0)} %</span></span></div>
+      <div class="h-2 rounded-full bg-stone-100 overflow-hidden"><div class="h-full rounded-full ${barFn(k)}" style="width:${Math.max(p, 1.5)}%"></div></div></div>`;
+  }).join('');
+  const byOwner = group((a) => a.owner || 'commun');
+  const byKind = group((a) => a.kind || 'Autre');
+  $('#pat-split').innerHTML = now.total ? `
+    <p class="text-xs font-medium text-slate-400 mb-2">Par personne</p><div class="space-y-3 mb-6">${bars(byOwner, (k) => PAT_OWNERS[k] || k, (k) => PAT_OWNER_BAR[k] || 'bg-slate-300')}</div>
+    <p class="text-xs font-medium text-slate-400 mb-2">Par type</p><div class="space-y-3">${bars(byKind, (k) => k, () => 'bg-slate-300')}</div>`
+    : `<p class="text-sm text-slate-400 py-6 text-center">Ajoutez vos premiers montants.</p>`;
+
+  // Account list grouped by bucket
+  list.innerHTML = BUCKET_ORDER.filter((b) => assets.some((a) => (a.bucket || 'long') === b)).map((b) => `
+    <div class="mt-4 first:mt-0">
+      <p class="text-xs font-medium text-slate-400 mb-1">${BUCKETS[b].label}</p>
+      ${assets.filter((a) => (a.bucket || 'long') === b).map((a) => {
+        const v = assetValueAt(a);
+        const pv = assetPrevValue(a);
+        const ch = v && pv ? ((v.value - pv) / (pv || 1)) * 100 : null;
+        return `<div class="flex items-center gap-3 py-3 border-b border-stone-100 last:border-0">
+          <div class="flex-1 min-w-0">
+            <div class="text-sm text-slate-800 truncate">${esc(a.name)}${a.institution ? ` <span class="text-xs text-slate-400">· ${esc(a.institution)}</span>` : ''}</div>
+            <div class="flex flex-wrap items-center gap-1.5 mt-1">
+              <span class="pill ${PAT_OWNER_STYLE[a.owner] || ''}">${esc(PAT_OWNERS[a.owner] || a.owner)}</span>
+              <span class="pill bg-stone-50 text-slate-500 border border-stone-100">${esc(a.kind || 'Autre')}</span>
+            </div>
+          </div>
+          <div class="text-right">
+            <div class="text-sm font-medium tabular-nums text-slate-800">${v ? fmtCHF(v.value) : '<span class="text-slate-300">—</span>'}</div>
+            <div class="text-[11px] text-slate-400">${v ? `au ${shortDate(v.date)} ${parseYMD(v.date).getFullYear()}` : 'à renseigner'}${ch != null ? ` · ${ch >= 0 ? '+' : '−'}${Math.abs(ch).toFixed(1)} %` : ''}</div>
+          </div>
+          <div class="flex flex-col sm:flex-row gap-0.5">
+            <button class="text-xs text-sage-700 hover:text-sage-900 px-2 py-1 rounded-lg hover:bg-sage-50" data-action="pat-update-one" data-id="${a.id}">Mettre à jour</button>
+            <button class="text-xs text-slate-400 hover:text-slate-700 px-2 py-1 rounded-lg hover:bg-stone-100" data-action="pat-edit" data-id="${a.id}">Modifier</button>
+          </div>
+        </div>`;
+      }).join('')}
+    </div>`).join('');
+}
+
+function openAssetModal(id = null) {
+  const a = id ? state.assets.find((x) => x.id === id) : null;
+  const sel = (name, opts, value) => `<select name="${name}" class="input">${opts.map(([v, l]) => `<option value="${esc(v)}" ${v === value ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select>`;
+  const history = a ? Object.keys(a.values || {}).sort().reverse().slice(0, 6) : [];
+  openModal(`
+    <h2 class="text-lg font-semibold text-slate-800 mb-4">${a ? 'Modifier le compte' : 'Nouveau compte'}</h2>
+    <form id="asset-form" class="space-y-3">
+      <input type="hidden" name="id" value="${a ? a.id : ''}">
+      <div><label class="label">Nom</label><input name="name" required class="input" value="${esc(a?.name || '')}" placeholder="ex. Compte épargne UBS, 3e pilier VIAC"></div>
+      <div><label class="label">Établissement (optionnel)</label><input name="institution" class="input" value="${esc(a?.institution || '')}" placeholder="ex. BCGE, finpension"></div>
+      <div class="grid grid-cols-2 gap-3">
+        <div><label class="label">À qui ?</label>${sel('owner', Object.entries(PAT_OWNERS), a?.owner || 'commun')}</div>
+        <div><label class="label">Type</label>${sel('kind', KINDS.map((k) => [k, k]), a?.kind || 'Compte épargne')}</div>
+      </div>
+      <div><label class="label">Catégorie</label>${sel('bucket', BUCKET_ORDER.map((b) => [b, BUCKETS[b].label]), a?.bucket || 'reserve')}</div>
+      ${a ? '' : `<div class="grid grid-cols-2 gap-3">
+        <div><label class="label">Solde actuel (CHF, optionnel)</label><input name="value" type="number" step="0.01" inputmode="decimal" class="input" placeholder="0.00"></div>
+        <div><label class="label">À la date du</label><input name="date" type="date" class="input" value="${ymd(new Date())}"></div>
+      </div>`}
+      ${history.length ? `<div><p class="label">Dernières valeurs</p><div class="text-xs text-slate-500 space-y-0.5">${history.map((d) => `<div class="flex justify-between"><span>${longDate(d)}</span><span class="tabular-nums">${fmtCHF(Number(a.values[d]))}</span></div>`).join('')}</div></div>` : ''}
+      <div class="flex gap-2 pt-2">
+        <button type="submit" class="btn-primary flex-1">Enregistrer</button>
+        ${a ? `<button type="button" class="btn-ghost" data-action="pat-del" data-id="${a.id}">Supprimer</button>` : ''}
+        <button type="button" class="btn-ghost" data-action="modal-close-btn">Annuler</button>
+      </div>
+    </form>`);
+}
+
+async function saveAsset(f) {
+  const data = { name: f.name.value.trim(), institution: f.institution.value.trim(), owner: f.owner.value, kind: f.kind.value, bucket: f.bucket.value };
+  if (!data.name) return;
+  if (f.id.value) {
+    await updateDoc(doc(db, 'assets', f.id.value), data);
+  } else {
+    const values = {};
+    const v = parseFloat(f.value.value);
+    if (!isNaN(v) && f.date.value) values[f.date.value] = Math.round(v * 100) / 100;
+    await addDoc(collection(db, 'assets'), { ...data, values, createdAt: serverTimestamp() });
+  }
+  closeModal();
+  toast('Compte enregistré.');
+}
+
+function openUpdateModal(onlyId = null) {
+  const assets = sortedAssets().filter((a) => !onlyId || a.id === onlyId);
+  if (!assets.length) return toast("Ajoutez d'abord un compte.");
+  openModal(`
+    <h2 class="text-lg font-semibold text-slate-800 mb-1">${onlyId ? 'Mettre à jour le solde' : 'Mise à jour trimestrielle'}</h2>
+    <p class="text-sm text-slate-500 mb-4">${onlyId ? '' : 'Reportez le solde de chaque compte (appli bancaire, relevé, certificat LPP annuel). Laissez vide ce qui n\'a pas changé.'}</p>
+    <form id="pat-update-form" class="space-y-3">
+      <div><label class="label">Date des soldes</label><input name="date" type="date" required class="input" value="${ymd(new Date())}"></div>
+      ${assets.map((a) => {
+        const v = assetValueAt(a);
+        return `<div class="flex items-center gap-3">
+          <div class="flex-1 min-w-0"><div class="text-sm text-slate-800 truncate">${esc(a.name)}</div>
+            <div class="text-[11px] text-slate-400">${esc(PAT_OWNERS[a.owner] || '')}${v ? ` · dernier : ${fmtCHF(v.value)}` : ''}${a.kind === '2e pilier (LPP)' ? ' · voir certificat annuel' : ''}</div></div>
+          <input type="number" step="0.01" inputmode="decimal" class="input w-36 text-right" data-asset="${a.id}" placeholder="${v ? v.value.toFixed(2) : '0.00'}">
+        </div>`;
+      }).join('')}
+      <p class="text-[11px] text-slate-400">Une erreur ? Saisissez à nouveau le montant à la même date : il remplace l'ancien.</p>
+      <div class="flex gap-2 pt-2">
+        <button type="submit" class="btn-primary flex-1">Enregistrer</button>
+        <button type="button" class="btn-ghost" data-action="modal-close-btn">Annuler</button>
+      </div>
+    </form>`);
+}
+
+async function savePatUpdate(f) {
+  const date = f.date.value;
+  if (!date) return;
+  const inputs = Array.from(f.querySelectorAll('[data-asset]')).filter((i) => i.value !== '' && !isNaN(parseFloat(i.value)));
+  if (!inputs.length) { closeModal(); return; }
+  const batch = writeBatch(db);
+  inputs.forEach((i) => batch.update(doc(db, 'assets', i.dataset.asset), new FieldPath('values', date), Math.round(parseFloat(i.value) * 100) / 100));
+  await batch.commit();
+  closeModal();
+  toast(`${inputs.length} solde(s) enregistré(s) au ${longDate(date)}.`);
+}
+
+async function seedAssets() {
+  const batch = writeBatch(db);
+  PAT_SEED.forEach((a) => batch.set(doc(collection(db, 'assets')), { ...a, institution: '', values: {}, createdAt: serverTimestamp() }));
+  await batch.commit();
+  toast('Liste de départ créée. Renseignez maintenant les soldes.');
+  setTimeout(() => openUpdateModal(), 600);
+}
+
+// =====================================================================
 //  SAUVEGARDE (JSON / CSV)
 // =====================================================================
 function cleanDoc(d) {
@@ -1631,7 +1919,7 @@ function download(name, content, mime) {
 function openBackupModal() {
   openModal(`
     <h2 class="text-lg font-semibold text-slate-800 mb-1">Sauvegarder nos données</h2>
-    <p class="text-sm text-slate-500 mb-5">Téléchargez une copie à ranger dans iCloud Drive. Le fichier JSON contient tout (transactions, fixes, calendrier, habitudes) ; le CSV contient les transactions, lisibles dans Numbers ou Excel.</p>
+    <p class="text-sm text-slate-500 mb-5">Téléchargez une copie à ranger dans iCloud Drive. Le fichier JSON contient tout (transactions, fixes, patrimoine, calendrier, habitudes) ; le CSV contient les transactions, lisibles dans Numbers ou Excel.</p>
     <div class="space-y-2">
       <button class="btn-primary w-full" data-action="backup-json">Télécharger la sauvegarde complète (JSON)</button>
       <button class="btn-secondary w-full" data-action="backup-csv">Télécharger les transactions (CSV)</button>
@@ -1645,6 +1933,7 @@ function backupJSON() {
     recurring_templates: state.templates.map(cleanDoc),
     calendar_events: state.events.map(cleanDoc),
     habits: state.habits.map(cleanDoc),
+    assets: state.assets.map(cleanDoc),
   };
   download(`alpha_backup_${ymd(new Date())}.json`, JSON.stringify(data, null, 2), 'application/json');
   toast('Sauvegarde JSON téléchargée.');
@@ -1726,6 +2015,17 @@ document.addEventListener('click', async (e) => {
         if (confirm('Supprimer cet événement ?')) { await deleteDoc(doc(db, 'calendar_events', el.dataset.id)); closeModal(); toast('Événement supprimé.'); }
         break;
 
+      case 'pat-new': openAssetModal(); break;
+      case 'pat-edit': openAssetModal(el.dataset.id); break;
+      case 'pat-update-all': openUpdateModal(); break;
+      case 'pat-update-one': openUpdateModal(el.dataset.id); break;
+      case 'pat-seed': await seedAssets(); break;
+      case 'pat-del': {
+        const a = state.assets.find((x) => x.id === el.dataset.id);
+        if (a && confirm(`Supprimer « ${a.name} » et son historique ?`)) { await deleteDoc(doc(db, 'assets', a.id)); closeModal(); toast('Compte supprimé.'); }
+        break;
+      }
+
       case 'week-prev': state.weekStart = addDays(state.weekStart, -7); renderHabits(); break;
       case 'week-next': state.weekStart = addDays(state.weekStart, 7); renderHabits(); break;
       case 'week-today': state.weekStart = mondayOf(new Date()); renderHabits(); break;
@@ -1766,6 +2066,10 @@ document.addEventListener('change', async (e) => {
       case 'import-only-month': state.importOnlyMonth = t.checked; state.previewChecks = {}; renderImportPreview(); return;
       case 'habit-check': await toggleHabit(t.dataset.id, t.dataset.date, t.checked); return;
     }
+    if (t.name === 'kind' && t.form && t.form.id === 'asset-form' && KIND_BUCKET[t.value]) {
+      t.form.bucket.value = KIND_BUCKET[t.value];
+      return;
+    }
     if (t.name === 'type' && t.form && (t.form.id === 'template-form' || t.form.id === 'manual-form')) {
       const cat = t.form.category;
       if (t.value === 'income' && cat.value !== 'Épargne' && cat.value !== 'Virement interne') cat.value = 'Revenus';
@@ -1789,6 +2093,8 @@ document.addEventListener('submit', async (e) => {
     if (f.id === 'template-form') return await saveTemplate(f);
     if (f.id === 'manual-form') return await saveManual(f);
     if (f.id === 'event-form') return await saveEvent(f);
+    if (f.id === 'asset-form') return await saveAsset(f);
+    if (f.id === 'pat-update-form') return await savePatUpdate(f);
     if (f.classList.contains('habit-form')) {
       const name = f.name.value.trim();
       if (!name) return;
