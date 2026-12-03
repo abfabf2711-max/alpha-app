@@ -143,6 +143,12 @@
     </div>
   </header>
 
+  <div id="conn-warning" class="hidden max-w-6xl mx-auto px-4 pt-4">
+    <div class="rounded-2xl bg-amber-50 border border-amber-200 px-4 py-3 text-sm text-amber-900">
+      <b>Pas de connexion à la base de données.</b> Vos saisies sont gardées sur cet appareil et seront envoyées dès que la connexion passe.
+      Si cela dure : le réseau (Wi-Fi du bureau, VPN) ou un bloqueur de publicité bloque probablement Firebase. Essayez sur un autre réseau.
+    </div>
+  </div>
   <main class="max-w-6xl mx-auto px-4 pt-6">
 
     <!-- ================= BILAN MENSUEL ================= -->
@@ -589,37 +595,62 @@ function showScreen(name) {
 }
 
 function startListeners() {
+  startConnectionCheck();
   const onErr = (e) => { console.error(e); toast('Synchronisation impossible pour le moment. Vérifiez la connexion.'); };
   unsubs = [
-    onSnapshot(collection(db, 'transactions'), (snap) => {
+    onSnapshot(collection(db, 'transactions'), { includeMetadataChanges: true }, (snap) => {
+      markServer(snap);
       state.transactions = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
       migrateAccountNames('transactions', state.transactions);
       buildLearned();
       renderBilan();
     }, onErr),
-    onSnapshot(collection(db, 'recurring_templates'), (snap) => {
+    onSnapshot(collection(db, 'recurring_templates'), { includeMetadataChanges: true }, (snap) => {
+      markServer(snap);
       state.templates = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
       migrateAccountNames('recurring_templates', state.templates);
       renderFixes();
     }, onErr),
-    onSnapshot(collection(db, 'calendar_events'), (snap) => {
+    onSnapshot(collection(db, 'calendar_events'), { includeMetadataChanges: true }, (snap) => {
+      markServer(snap);
       state.events = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
       renderCalendar();
     }, onErr),
-    onSnapshot(collection(db, 'habits'), (snap) => {
+    onSnapshot(collection(db, 'habits'), { includeMetadataChanges: true }, (snap) => {
+      markServer(snap);
       state.habits = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
       renderHabits();
     }, onErr),
-    onSnapshot(collection(db, 'categories'), (snap) => {
+    onSnapshot(collection(db, 'categories'), { includeMetadataChanges: true }, (snap) => {
+      markServer(snap);
       state.customCategories = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
       rebuildCategories();
     }, onErr),
-    onSnapshot(collection(db, 'assets'), (snap) => {
+    onSnapshot(collection(db, 'assets'), { includeMetadataChanges: true }, (snap) => {
+      markServer(snap);
       state.assets = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
       renderPatrimoine();
     }, onErr),
   ];
 }
+// A write is kept on the device immediately and sent to the server as soon as possible.
+// We don't wait for the server's answer (that wait is what made buttons look dead when the connection was blocked).
+function bg(promise, what = "L'enregistrement") {
+  promise.catch((e) => { console.error(e); toast(`${what} a été refusé par le serveur (${e.code || e.message}).`, 6000); });
+}
+
+// Connection check: if the server hasn't answered within 12 s, say so instead of failing silently.
+let serverSeen = false, connTimer = null;
+function markServer(snap) {
+  if (snap && !snap.metadata.fromCache && !serverSeen) {
+    serverSeen = true; clearTimeout(connTimer); $('#conn-warning')?.classList.add('hidden');
+  }
+}
+function startConnectionCheck() {
+  serverSeen = false; clearTimeout(connTimer);
+  connTimer = setTimeout(() => { if (!serverSeen) $('#conn-warning')?.classList.remove('hidden'); }, 12000);
+}
+
 // One-time rename of old account names in saved data ("Mon compte" → "Compte Andreas", etc.).
 // Safe to run repeatedly: it only touches documents that still carry an old name.
 const migrating = new Set();
@@ -963,10 +994,10 @@ async function saveTemplate(f) {
   };
   if (!data.name || !(data.amount > 0)) return toast('Indiquez un libellé et un montant.');
   if (f.id.value) {
-    await updateDoc(doc(db, 'recurring_templates', f.id.value), data);
+    bg(updateDoc(doc(db, 'recurring_templates', f.id.value), data));
     toast('Fixe mis à jour.');
   } else {
-    await addDoc(collection(db, 'recurring_templates'), { ...data, createdAt: serverTimestamp() });
+    bg(addDoc(collection(db, 'recurring_templates'), { ...data, createdAt: serverTimestamp() }));
     toast('Fixe ajouté.');
   }
   resetTemplateForm();
@@ -1001,7 +1032,7 @@ async function applyFixes() {
     });
     added++;
   }
-  if (added) await batch.commit();
+  if (added) bg(batch.commit());
   toast(added ? `${added} fixe(s) ajouté(s) à ${monthLabel(m)}${skipped ? ` · ${skipped} déjà présent(s)` : ''}.` : `Tous les fixes sont déjà appliqués pour ${monthLabel(m)}.`);
 }
 
@@ -1018,7 +1049,7 @@ async function recategorize(id, category) {
   if (!same.some((x) => x.id === id)) same.push(tx);
   const batch = writeBatch(db);
   same.forEach((x) => batch.update(doc(db, 'transactions', x.id), { category }));
-  await batch.commit();
+  bg(batch.commit(), 'Le changement de catégorie');
   toast(same.length > 1 ? `${same.length} opérations « ${tx.description} » classées dans ${category}.` : `Classé dans ${category}.`);
 }
 
@@ -1030,12 +1061,12 @@ async function saveManual(f) {
   const amount = Math.round(parseFloat(f.amount.value) * 100) / 100;
   const description = f.description.value.trim();
   if (!date || !(amount > 0) || !description) return toast('Indiquez une date, un libellé et un montant.');
-  await addDoc(collection(db, 'transactions'), {
+  bg(addDoc(collection(db, 'transactions'), {
     month: date.slice(0, 7), date, description, amount, type: f.type.value, account: f.account.value,
     category: f.category.value, source: 'manual',
     dupKey: makeDupKey(f.account.value, date, amount, f.type.value, description),
     createdAt: serverTimestamp(),
-  });
+  }));
   const keepDate = f.date.value;
   f.reset(); f.date.value = keepDate; f.category.value = 'Autre';
   toast(date.slice(0, 7) === state.month ? 'Transaction ajoutée.' : `Transaction ajoutée à ${monthLabel(date.slice(0, 7))}.`);
@@ -1517,7 +1548,7 @@ async function saveImport() {
           dupKey: r.dupKey, importId, importLabel: r.fileName, importedAt, createdAt: serverTimestamp(),
         });
       });
-      await batch.commit();
+      bg(batch.commit(), "L'import");
     }
     state.importFiles.forEach((f) => { saveMapping(f); rememberAccountId(f); });
     state.importFiles = []; state.previewChecks = {}; state.previewCats = {};
@@ -2197,14 +2228,14 @@ document.addEventListener('change', async (e) => {
       case 'import-only-month': state.importOnlyMonth = t.checked; state.previewChecks = {}; renderImportPreview(); return;
       case 'habit-check': await toggleHabit(t.dataset.id, t.dataset.date, t.checked); return;
     }
-    if (t.name === 'kind' && t.form && t.form.id === 'asset-form' && KIND_BUCKET[t.value]) {
+    if (t.name === 'kind' && t.form && t.form.getAttribute('id') === 'asset-form' && KIND_BUCKET[t.value]) {
       t.form.bucket.value = KIND_BUCKET[t.value];
       return;
     }
-    if (t.name === 'type' && t.form && (t.form.id === 'template-form' || t.form.id === 'manual-form')) {
+    if (t.name === 'type' && t.form && ['template-form', 'manual-form'].includes(t.form.getAttribute('id'))) {
       const cat = t.form.category;
       if (t.value === 'income' && cat.value !== 'Épargne' && cat.value !== 'Virement interne') cat.value = 'Revenus';
-      if (t.value === 'expense' && cat.value === 'Revenus') cat.value = t.form.id === 'template-form' ? 'Logement' : 'Autre';
+      if (t.value === 'expense' && cat.value === 'Revenus') cat.value = t.form.getAttribute('id') === 'template-form' ? 'Logement' : 'Autre';
     }
   } catch (err) {
     console.error(err);
@@ -2219,14 +2250,16 @@ document.addEventListener('input', (e) => {
 document.addEventListener('submit', async (e) => {
   const f = e.target;
   e.preventDefault();
+  // getAttribute, not f.id: in forms that contain <input name="id">, f.id returns that input instead of the form's id
+  const fid = f.getAttribute('id');
   try {
-    if (f.id === 'login-form') return await login(f);
-    if (f.id === 'template-form') return await saveTemplate(f);
-    if (f.id === 'manual-form') return await saveManual(f);
-    if (f.id === 'event-form') return await saveEvent(f);
-    if (f.id === 'asset-form') return await saveAsset(f);
-    if (f.id === 'category-form') return await saveCategory(f);
-    if (f.id === 'pat-update-form') return await savePatUpdate(f);
+    if (fid === 'login-form') return await login(f);
+    if (fid === 'template-form') return await saveTemplate(f);
+    if (fid === 'manual-form') return await saveManual(f);
+    if (fid === 'event-form') return await saveEvent(f);
+    if (fid === 'asset-form') return await saveAsset(f);
+    if (fid === 'category-form') return await saveCategory(f);
+    if (fid === 'pat-update-form') return await savePatUpdate(f);
     if (f.classList.contains('habit-form')) {
       const name = f.name.value.trim();
       if (!name) return;
